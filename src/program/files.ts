@@ -17,19 +17,26 @@ export function location(raw: string): Material {
   return { id: id(raw.slice(0, index)), path: raw.slice(index + 1) };
 }
 
-export async function readSource(source: Material, chunkSize: number, limit: number) {
+export const SOURCE_BUDGET = {
+  sources: 16,
+  bytes: FRAME_BUDGET.bytes,
+} as const;
+
+export async function readSource(source: Material, chunkSize: number, limit: number, bounded = false) {
   integer(chunkSize, 1, 131072, "read chunk");
   integer(limit, 0, FRAME_BUDGET.bytes, "read cap");
   const handle = await open(source.path, constants.O_RDONLY | constants.O_NONBLOCK);
   try {
     const before = await handle.stat({ bigint: true });
     if (!before.isFile() || before.size > BigInt(limit)) {
-      throw new RangeError("input stream outside read cap");
+      if (!bounded || !before.isFile()) {
+        throw new RangeError("input stream outside read cap");
+      }
     }
     const reader = new FrameStream(source.id);
     const chunk = Buffer.alloc(chunkSize);
     let offset = 0;
-    const known = Number(before.size);
+    const known = Math.min(Number(before.size), limit);
     while (offset < known) {
       const { bytesRead } = await handle.read(chunk, 0, Math.min(chunk.length, known - offset), offset);
       if (!bytesRead) {
@@ -38,9 +45,13 @@ export async function readSource(source: Material, chunkSize: number, limit: num
       reader.feed(chunk.subarray(0, bytesRead));
       offset += bytesRead;
     }
-    const last = await handle.stat({ bigint: true });
-    if (last.size !== before.size || last.mtimeNs !== before.mtimeNs || last.ctimeNs !== before.ctimeNs) {
-      throw new RangeError("source changed while scanning");
+    if (before.size > BigInt(limit)) {
+      reader.halt(Math.min(Number(before.size), FRAME_BUDGET.bytes));
+    } else {
+      const last = await handle.stat({ bigint: true });
+      if (last.size !== before.size || last.mtimeNs !== before.mtimeNs || last.ctimeNs !== before.ctimeNs) {
+        throw new RangeError("source changed while scanning");
+      }
     }
     return { id: source.id, data: reader.finish() };
   } finally {
@@ -49,17 +60,23 @@ export async function readSource(source: Material, chunkSize: number, limit: num
 }
 
 export async function streamFiles(args: string[], chunkSize: number) {
-  if (!args.length || args.length > 32) {
-    throw new RangeError("provide one through 32 streams");
+  if (!args.length || args.length > SOURCE_BUDGET.sources) {
+    throw new RangeError("provide one through " + SOURCE_BUDGET.sources + " streams");
   }
   const sources = args.map(location);
   if (new Set(sources.map(row => row.id)).size !== sources.length) {
     throw new RangeError("source identifier must be unique");
   }
-  let available = FRAME_BUDGET.bytes * 2;
   const received = [];
+  let available = SOURCE_BUDGET.bytes;
   for (const source of sources) {
-    const data = await readSource(source, chunkSize, Math.min(available, FRAME_BUDGET.bytes));
+    if (available <= 0) {
+      const reader = new FrameStream(source.id);
+      reader.halt(0);
+      received.push({ id: source.id, data: reader.finish() });
+      continue;
+    }
+    const data = await readSource(source, chunkSize, Math.min(available, FRAME_BUDGET.bytes), true);
     available -= data.data.bytes;
     received.push(data);
   }

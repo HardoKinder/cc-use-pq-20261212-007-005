@@ -1,5 +1,6 @@
-import { FRAME_BUDGET, type FrameRead } from "../stream/framing.js";
+import { type FrameRead } from "../stream/framing.js";
 import { id, parseRecord, recordKey, type Item, type ProgrammeRecord, type Proof } from "./events.js";
+import { SOURCE_BUDGET } from "./files.js";
 
 export interface Program {
   sources: { id: string; bytes: number; malformed: number; typed: number }[];
@@ -18,7 +19,8 @@ export function origins(rows: Proof[]) {
 }
 
 export function openProgram(sources: { id: string; data: FrameRead }[]): Program {
-  if (sources.length > 32 || sources.reduce((sum, row) => sum + row.data.bytes, 0) > FRAME_BUDGET.bytes * 2) {
+  if (sources.length > SOURCE_BUDGET.sources
+      || sources.reduce((sum, row) => sum + row.data.bytes, 0) > SOURCE_BUDGET.bytes) {
     throw new RangeError("intake source budget exceeded");
   }
   const seen = new Set<string>();

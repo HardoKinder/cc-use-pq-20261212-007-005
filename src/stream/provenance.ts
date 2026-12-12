@@ -1,5 +1,5 @@
 import { integer, id, type Proof } from "../program/events.js";
-import { consume, FRAME_BUDGET, type FrameRead } from "./framing.js";
+import { consume, FRAME_BUDGET, type Frame, type FrameRead } from "./framing.js";
 
 function seek(event: Proof, packet: FrameRead) {
   return packet.frames.find(frame => frame.source === event.source && frame.ordinal === event.ordinal);
@@ -22,14 +22,15 @@ export function verifyPayload(proof: Proof, source: Iterable<Uint8Array>) {
 
 export function scanDifferences(left: FrameRead, right: FrameRead, limit: number) {
   integer(limit, 1, 200, "audit limit");
-  const a = new Map(left.frames.map(frame => [frame.ordinal, frame]));
-  const b = new Map(right.frames.map(frame => [frame.ordinal, frame]));
-  const ordinals = Array.from(new Set([...a.keys(), ...b.keys()])).sort((x, y) => x - y);
+  const tag = (frame: Frame) => frame.source + "/" + frame.ordinal;
+  const a = new Map(left.frames.map(frame => [tag(frame), frame]));
+  const b = new Map(right.frames.map(frame => [tag(frame), frame]));
+  const ordinals = Array.from(new Set([...a.keys(), ...b.keys()])).sort((x, y) => x.localeCompare(y, "en"));
   const totals = { same: 0, moved: 0, different: 0, missing: 0, new: 0 };
   const changes = [];
-  for (const ordinal of ordinals) {
-    const previous = a.get(ordinal);
-    const next = b.get(ordinal);
+  for (const key of ordinals) {
+    const previous = a.get(key);
+    const next = b.get(key);
     if (previous?.payloadHash === next?.payloadHash && previous?.from === next?.from && previous?.to === next?.to) {
       totals.same++;
       continue;
@@ -37,7 +38,8 @@ export function scanDifferences(left: FrameRead, right: FrameRead, limit: number
     const label = !previous ? "new" : !next ? "missing" : previous.payloadHash === next.payloadHash ? "moved" : "different";
     totals[label]++;
     if (changes.length < limit) {
-      changes.push({ ordinal, label, previous: previous ?? null, next: next ?? null });
+      changes.push({ source: (previous ?? next)!.source, ordinal: (previous ?? next)!.ordinal,
+        label, previous: previous ?? null, next: next ?? null });
     }
   }
   const changed = ordinals.length - totals.same;

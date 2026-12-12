@@ -188,6 +188,22 @@ export class FrameStream {
     }
   }
 
+  halt(at: number) {
+    if (!Number.isSafeInteger(at) || at < 0 || at > FRAME_BUDGET.bytes) {
+      throw new RangeError("invalid halt offset");
+    }
+    if (this.settled) {
+      throw new Error("stream already closed");
+    }
+    if (!this.limit && at > this.offset) {
+      this.offset = at;
+    }
+    if (!this.limit) {
+      this.note("budget", this.offset);
+      this.limit = true;
+    }
+  }
+
   finish(): FrameRead {
     if (this.settled) {
       throw new Error("stream already closed");
